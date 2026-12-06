@@ -1,0 +1,17 @@
+from aiogram import Router
+
+from bot.handlers import (adshop, admin, chatadmin, chatwizard, commands, economy, fun, games, group, members,
+                          horo, owner_chat, private, stars, voicetext, weather)
+
+
+def setup() -> Router:
+    """Порядок важен: сначала админка и служебные события, потом игры, потом обычная болтовня."""
+    from bot import config
+    root = Router(name="root")
+    full = not config.LITE   # облегчённая версия «для актива»: без денег, игр и гороскопа
+    routers = [admin.router, members.router, owner_chat.router, voicetext.router,
+               economy.router if full else None, weather.router, horo.router if full else None, commands.router,
+               fun.router, games.router if full else None, group.router, stars.router, adshop.router,
+               chatadmin.router, chatwizard.router, private.router]
+    root.include_routers(*[r for r in routers if r is not None])
+    return root

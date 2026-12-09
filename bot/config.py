@@ -47,6 +47,15 @@ AI_MODEL = os.getenv("AI_MODEL", "deepseek-chat")
 
 # Голос: Yandex SpeechKit (Казахстан, API v3). Ключ сервисного аккаунта только в .env на сервере.
 YANDEX_API_KEY = os.getenv("YANDEX_API_KEY", "").strip()
+# 🌐 поиск в интернете: API-ключ из Yandex AI Studio с доступом к Search API и каталог (folder), где он создан
+SEARCH_PROVIDER = os.getenv("SEARCH_PROVIDER", "google").strip().lower()   # google (бесплатно) или yandex
+YANDEX_SEARCH_KEY = os.getenv("YANDEX_SEARCH_KEY", "").strip()
+YANDEX_FOLDER_ID = os.getenv("YANDEX_FOLDER_ID", "").strip()
+YANDEX_SEARCH_URL = os.getenv("YANDEX_SEARCH_URL", "https://searchapi.api.yandexcloud.kz/v2/web/search").strip()
+YANDEX_IAM_URL = os.getenv("YANDEX_IAM_URL", "https://iam.api.yandexcloud.kz/iam/v1/tokens").strip()
+YANDEX_SEARCH_KEY_FILE = os.getenv("YANDEX_SEARCH_KEY_FILE", "").strip()
+# облако Казахстан: поиск только через gRPC. Пусто: через REST (YANDEX_SEARCH_URL), как в облаке Россия
+YANDEX_SEARCH_GRPC = os.getenv("YANDEX_SEARCH_GRPC", "searchapi.api.yandexcloud.kz:443").strip()
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()   # основной голос (живее), Яндекс запасной
 ELEVEN_USD_PER_1K = {"eleven_v4": 0.08, "eleven_v4_turbo": 0.04}     # цена за 1000 символов, для расхода
 VOICE_NAME = os.getenv("VOICE_NAME", "anton")            # голос Бакси (выбирается и в админке)

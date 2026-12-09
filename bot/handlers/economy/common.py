@@ -29,11 +29,19 @@ def bar(part: float, total: float, width: int = 10) -> str:
     return "▰" * full + "▱" * (width - full)
 
 
-def _family_short(fam) -> list[str]:
-    """Семья в этом чате: брак, дом, дети, животные."""
+async def married_elsewhere(user_id: int, chat_id: int) -> str:
+    """Брака в этом чате нет, а в других есть: «В браке в другом чате: CRUISE». Иначе «Не в браке»."""
+    titles = [esc((m["title"] or "чат")[:24]) for m in await store.marriages_of(user_id) if m["chat_id"] != chat_id]
+    if not titles:
+        return "Не в браке"
+    return ("В браке в другом чате: " if len(titles) == 1 else "В браке в других чатах: ") + ", ".join(titles[:3])
+
+
+def _family_short(fam, single: str = "Не в браке") -> list[str]:
+    """Семья в этом чате: брак, дом, дети, животные. single: что писать, если брака в этом чате нет."""
     from bot.economy import life
     first = (f"💍 {life.married_word(esc(fam.spouse['name']))} · {life.days_since(fam.since)} дн." if fam.spouse
-             else "💍 Не в браке")
+             else f"💍 {single}")
     first += f" · {fam.house['emoji']} {fam.house['name']}" if fam.house else " · без дома"
     rest = [" · ".join(esc(life.kid_line(k)) for k in fam.kids)] if fam.kids else []
     rest += [" · ".join(esc(life.animal_line(a)) for a in fam.animals)] if fam.animals else []
@@ -83,7 +91,8 @@ async def profile_values(user: User, chat_id: int = 0) -> dict:
             "прогресс": f"{bar(w['xp'] - lo, hi - lo, 8)} {w['xp'] - lo}/{hi - lo}",
             "бонус": (f"можно забрать 🎁 (+{catalog.money(service.next_bonus(w['streak'] if w['bonus_day'] else 0, lvl))})"
                       if service.bonus_ready(w) else f"забран ✅, серия {w['streak']} дн."),
-            "семья": ("\n".join(f"   {line}" if i else line for i, line in enumerate(_family_short(fam))) if chat_id
+            "семья": ("\n".join(f"   {line}" if i else line for i, line in enumerate(
+                _family_short(fam, "" if fam.spouse else await married_elsewhere(user.id, chat_id)))) if chat_id
                       else "\n".join(await family_all_lines(user.id))),
             "плюшки": catalog.perks_text(catalog.perks_for(lvl)),
             "ранги": "\n".join(await chat_ranks_lines(user.id)),
@@ -187,8 +196,8 @@ EARN_TEXT = (
     "🎁 <b>Бонус дня</b>: напиши в чате <b>бонус</b> или нажми кнопку в профиле. Каждый день подряд бонус больше, "
     f"от {catalog.money(catalog.BONUS_BASE)} до {catalog.money(catalog.BONUS_MAX)}.\n"
     "🆙 <b>Новый уровень</b>: за каждый уровень награда, чем выше уровень, тем больше.\n"
-    "🎲 <b>Кости</b>: ответь в чате на сообщение соперника <b>кости 1000</b>. У кого на кубике больше, тот забирает банк.\n"
-    "💸 <b>Подарки</b>: друзья могут передать 💵: ответом <b>передать 1000</b>.\n"
+    "🎲 <b>Кости</b>: ответь в чате на сообщение соперника <b>/dice 1000</b>. У кого на кубике больше, тот забирает банк.\n"
+    "💸 <b>Подарки</b>: друзья могут передать 💵: ответом <b>/give 1000</b>.\n"
     "💳 <b>Пополнить</b>: звёздами Telegram или криптой (USDT), если не хочется ждать.\n\n"
     "🏅 <b>Самые активные недели</b>: в воскресенье вечером топ-3 по сообщениям в каждом чате получают "
     f"{catalog.num(catalog.WEEKLY_PRIZES[0])}, {catalog.num(catalog.WEEKLY_PRIZES[1])} и "

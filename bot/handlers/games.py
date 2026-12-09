@@ -102,7 +102,7 @@ async def on_game(message: Message, bot: Bot, game: tuple[str, str], chat_row) -
     if name == "ship":
         rt = message.reply_to_message
         if not rt or not rt.from_user or rt.from_user.is_bot or rt.from_user.id == message.from_user.id:
-            return await _send(message, "напиши шип в ответ на сообщение того, с кем проверить совместимость")
+            return await _send(message, "напиши /ship в ответ на сообщение того, с кем проверить совместимость")
         a, b = message.from_user, rt.from_user
         p = games.ship_percent(a.id, b.id, day)
         return await _send(message,

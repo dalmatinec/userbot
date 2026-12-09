@@ -38,12 +38,12 @@ COMMANDS = [
     ("gift", re.compile(r"^\s*(передать|перевести|подарить|/give)(@\w+)?\s+(\d{1,9})\s*$", re.I)),
 ]
 DICE_HELP = ("🎲 <b>Дуэль костей</b>\n\n"
-             "1. Ответь на сообщение соперника: <b>кости 1000</b> (1000 это ставка в 💵)\n"
+             "1. Ответь на сообщение соперника: <b>/dice 1000</b> (1000 это ставка в 💵)\n"
              "2. Соперник жмёт ✅ Принять, ставки уходят в банк\n"
              "3. Каждый по разу кидает 🎲 в чат, кто первый, без разницы\n"
              "4. У кого больше, тот забирает банк. Ничья: перебрасываете\n\n"
              "Можно до 10 игр в чате одновременно, у каждого своя: бот не путает, чей кубик\n\n"
-             "💸 Подарить 💵: ответь <b>передать 1000</b>")
+             "💸 Подарить 💵: ответь <b>/give 1000</b>")
 DICE_DELAY = 3.5   # столько крутится кубик в Telegram, ждём, чтобы не спойлерить результат
 
 
@@ -132,7 +132,7 @@ async def _with_target(bot: Bot, message: Message, name: str, amount: int) -> No
     rt = message.reply_to_message
     target = rt.from_user if rt and rt.from_user and not rt.from_user.is_bot and not rt.forum_topic_created else None
     if not target:
-        hint = "кости 1000" if name == "dice" else "передать 1000"
+        hint = "/dice 1000" if name == "dice" else "/give 1000"
         whom = "играть" if name == "dice" else "делиться"
         await say(bot, chat_id, f"напиши <b>{hint}</b> ответом на сообщение того, с кем {whom}", reply_to=message)
         return

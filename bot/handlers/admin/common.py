@@ -419,10 +419,134 @@ async def cb_ai_voice(cb: CallbackQuery, state: FSMContext) -> None:
                    "Голос включается в каждом чате отдельно: 💬 Чаты → чат → 🎙 Голос.",
                kb([[("🎛 Голоса", "ev:list"), ("🧪 Проверки", "chk:menu")],
                    [("🗣 Ударения", "say:list"), (f"⏳ Пауза: {await _delay_label()}", "dl:menu")],
-                   [("🤝 Боты-друзья", "fb:menu")],
+                   [("🤝 Боты-друзья", "fb:menu")] + ([] if config.LITE else [("🌐 Поиск", "ws:menu")]),
                    [("🤖 Расход ИИ", "spend"), ("🎙 Расход голоса", "vspend:1")],
                    [("🎚 Частота и доля ИИ для всех чатов", "cfg:cap")],
                    [BACK_MENU]]))
+
+
+async def _search_screen(target) -> None:
+    from bot.services import websearch as ws
+    cfg, u, month = await ws.settings(), await ws.usage(), await ws.month_total()
+    today = u.get("total", 0)
+    fold = await ws.folder()
+    if ws.PROVIDER == "yandex":
+        key = "Яндекс · ключ " + ("✅" if ws.available() else "❌ нет, нажми 🔑 Ключ") + (
+            f" · каталог <code>{esc(fold)}</code>" if fold else " · каталог не указан")
+    else:
+        key = "Google Новости, бесплатно, ключ не нужен"
+    money = (lambda n: f" · ≈{n * ws.PRICE:.0f} ₸") if ws.PRICE else (lambda n: "")   # noqa: E731
+    on = lambda v: "✅" if v else "❌"   # noqa: E731
+    await show(target, "🌐 <b>Поиск в интернете</b>\n\n"
+                       f"Поиск: {'✅ включён во всех чатах' if cfg['on'] else '❌ выключен'}\n"
+                       f"Источник: {key}\n"
+                       f"Сегодня: {today} из {cfg['bot_day']}{money(today)}\n"
+                       f"За месяц: {month}{money(month)}\n"
+                       f"Лимиты в день: человек {cfg['user_day']} · чат {cfg['chat_day']} · бот {cfg['bot_day']}\n"
+                       f"🔔 Уведомлять о каждом поиске: {on(cfg['notify'])}\n\n"
+                       "Бот ищет, только когда к нему обратились с вопросом про свежие события: новости, спорт, "
+                       "цены, кто победил. Повтор того же вопроса 3 часа бесплатно. Лимит кончился: отвечает "
+                       "без поиска. Нажми на лимит, чтобы поменять.",
+               kb([[(f"{on(cfg['on'])} Поиск", "ws:on"), (f"🔔 Уведомления: {on(cfg['notify'])}", "ws:nt")],
+                   [(f"👤 Человек: {cfg['user_day']}", "ws:c:user_day"), (f"💬 Чат: {cfg['chat_day']}", "ws:c:chat_day")],
+                   [(f"🤖 Бот: {cfg['bot_day']}", "ws:c:bot_day"), ("🧪 Проверить", "ws:test")],
+                   ([("🔑 Ключ", "ws:key")] if ws.PROVIDER == "yandex" else []) + [("⬅️ ИИ и голос", "aiv:menu")]]))
+
+
+class SearchKey(StatesGroup):
+    file = State()
+    folder = State()
+
+
+@router.callback_query(lambda c: c.data == "ws:key")
+async def cb_search_key(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(SearchKey.file)
+    await cb.answer()
+    await show(cb, "🔑 <b>Ключ для поиска</b>\n\n"
+                   "В консоли Яндекса: сервисный аккаунт → Создать новый ключ → <b>Создать авторизованный ключ</b> "
+                   "→ Создать → Скачать файл. Пришли этот файл (.json) сюда документом.\n\n"
+                   "Я сохраню его только на сервере, а твоё сообщение с файлом сразу удалю.",
+               kb([[("Отмена", "ws:menu")]]))
+
+
+@router.message(SearchKey.file, F.document)
+async def on_search_key_file(message: Message, bot: Bot, state: FSMContext) -> None:
+    from io import BytesIO
+
+    from bot.services import websearch as ws
+    doc = message.document
+    if doc.file_size and doc.file_size > 64 * 1024:
+        return await message.answer("Это не похоже на ключ: файл слишком большой. Нужен .json авторизованного ключа.")
+    buf = BytesIO()
+    await bot.download(doc, destination=buf)
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    data = ws.check_key(buf.getvalue())
+    if not data:
+        return await message.answer("Это не авторизованный ключ. Нужен .json, в котором есть id, service_account_id "
+                                    "и private_key. Пришли ещё раз или нажми Отмена.",
+                                    reply_markup=kb([[("Отмена", "ws:menu")]]))
+    ws.save_key(data)
+    if await ws.folder():
+        await state.clear()
+        return await message.answer("✅ Ключ сохранён на сервере, сообщение с файлом удалил.",
+                                    reply_markup=kb([[("🧪 Проверить", "ws:test"), ("⬅️ Поиск", "ws:menu")]]))
+    await state.set_state(SearchKey.folder)
+    await message.answer("✅ Ключ сохранён, сообщение с файлом удалил.\n\nТеперь пришли ID каталога: это часть "
+                         "адреса в консоли после folders/, 20 букв и цифр.", reply_markup=kb([[("Отмена", "ws:menu")]]))
+
+
+@router.message(SearchKey.folder, F.text)
+async def on_search_folder(message: Message, state: FSMContext) -> None:
+    import re as _re
+    fid = (message.text or "").strip().split("folders/")[-1].split("/")[0].split("?")[0]
+    if not _re.fullmatch(r"[a-z0-9]{20}", fid):
+        return await message.answer("Не похоже на ID каталога: нужно 20 латинских букв и цифр, например "
+                                    "ao7ecr4rfr7a0t123456. Можно прислать весь адрес из консоли.")
+    await db.kv_set("search_folder", fid)
+    await state.clear()
+    await message.answer(f"✅ Каталог <code>{esc(fid)}</code> сохранён.", parse_mode="HTML",
+                         reply_markup=kb([[("🧪 Проверить", "ws:test"), ("⬅️ Поиск", "ws:menu")]]))
+
+
+@router.callback_query(lambda c: c.data == "ws:menu" or c.data in ("ws:on", "ws:nt") or c.data.startswith("ws:c:"))
+async def cb_search(cb: CallbackQuery) -> None:
+    from bot.services import websearch as ws
+    cfg = await ws.settings()
+    if cb.data == "ws:on":
+        await ws.save(on=0 if cfg["on"] else 1)
+    elif cb.data == "ws:nt":
+        await ws.save(notify=0 if cfg["notify"] else 1)
+    elif cb.data.startswith("ws:c:"):
+        field = cb.data[5:]
+        steps = ws.STEPS.get(field)
+        if steps:
+            nxt = next((v for v in steps if v > cfg[field]), steps[0])
+            await ws.save(**{field: nxt})
+    await cb.answer()
+    await _search_screen(cb)
+
+
+@router.callback_query(lambda c: c.data == "ws:test")
+async def cb_search_test(cb: CallbackQuery) -> None:
+    from bot.services import websearch as ws
+    if not await ws.ready():
+        return await cb.answer("Нет ключа или каталога: нажми 🔑 Ключ", show_alert=True)
+    await cb.answer("Ищу...")
+    query = "кто фаворит Лиги чемпионов " + str(__import__("datetime").date.today().year)
+    found = await ws.find(query)
+    if found is None:
+        text = "🧪 Поиск не ответил ❌\nНа сервере: journalctl -u karamelka -n 30 --no-pager | grep -i -E \"google|поиск\""
+    else:
+        await ws._count(0, 0)
+        text = (f"🧪 Запрос: <code>{esc(query)}</code>\n\n" + "\n\n".join(
+            f"{i}. <b>{esc(r['title'][:110])}</b>" + (f" · {esc(r['date'])}" if r.get("date") else "")
+            + (f"\n{esc(r['text'][:160])}" if r.get("text") else "") for i, r in enumerate(found, 1))
+            if found else "🧪 Поиск ответил, но ничего не нашёл")
+    await cb.message.answer(text, parse_mode="HTML", link_preview_options=NO_PREVIEW,
+                            reply_markup=kb([[("⬅️ Поиск", "ws:menu")]]))
 
 
 async def _delay_label() -> str:
@@ -485,11 +609,25 @@ async def cb_check_menu(cb: CallbackQuery, state: FSMContext) -> None:
     await show(cb, f"🧪 <b>Проверки</b>\nЯндекс: {status}\n\n"
                    "🤖 <b>ИИ</b>: короткий запрос к нейросети, покажу ответ и сколько думала.\n"
                    "🗣 <b>Озвучка</b>: тестовая фраза голосовым.\n"
-                   "👂 <b>Распознавание</b>: пришли голосовое, верну текст, который услышал.\n\n"
+                   "👂 <b>Распознавание</b>: пришли голосовое, верну текст, который услышал.\n"
+                   + ("" if config.LITE else "📰 <b>Новости</b>: соберу выпуск заново и покажу, какие ленты ответили.\n")
+                   + "\n"
                    "Своя фраза для озвучки: /voicetest твой текст. MP3 и видео можно просто прислать мне в личку",
                kb([[("🤖 Проверить ИИ", "chk:ai"), ("🗣 Озвучить фразу", "chk:tts")],
-                   [("👂 Распознать голосовое", "chk:stt")],
+                   [("👂 Распознать голосовое", "chk:stt")] + ([] if config.LITE else [("📰 Новости", "chk:news")]),
                    [("⬅️ ИИ и голос", "aiv:menu"), BACK_MENU]]))
+
+
+@router.callback_query(lambda c: c.data == "chk:news")
+async def cb_check_news(cb: CallbackQuery) -> None:
+    from bot.services import news
+    await cb.answer("Собираю выпуск...")
+    html = await news.card(force=True)
+    feeds = "\n".join(f"{'✅' if v.startswith('ok') else '❌'} {esc(u.split('/')[2])}: {esc(v)}"
+                      for u, v in sorted(news.LAST_FEEDS.items()))
+    await cb.message.answer(html, parse_mode="HTML", link_preview_options=NO_PREVIEW)
+    await cb.message.answer(f"📡 <b>Ленты</b>\n{feeds or 'нет данных'}", parse_mode="HTML",
+                            reply_markup=kb([[("🔁 Ещё раз", "chk:news"), ("⬅️ Проверки", "chk:menu")]]))
 
 
 SAMPLE = ("Привет, мои хорошие! Соскучилась по вам. Рассказывайте, что у вас нового, я вся во внимании."

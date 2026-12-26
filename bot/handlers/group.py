@@ -70,11 +70,16 @@ async def on_message(message: Message, bot: Bot, chat_row=None, user_row=None, f
     # защита создателя: оскорбили его, бот отвечает жёстко всегда, даже в тихие часы и в «помолчи»
     if config.CREATOR_IDS and not maint.is_on():
         from bot.services import creator
+        if await creator.command(bot, chat_row, message, text):   # «фас» и «фу» от создателя ответом
+            return
         if await creator.guard(bot, chat_row, message, user_row, text):
             return
 
     # «спасибо», «ахах» или закрытие темы («ок», «согласен», «ты права») боту: как человек, реакция вместо текста.
     # Реакции в чате выключены: просто молчим, разговор на этом закончен
+    if (reply_to_bot or addressed) and user_row and not config.LITE:
+        from bot.services import itogi
+        await itogi.inc(chat_id, message.from_user.id, "baksi")   # 🎁 итоги года: разговоры с Бакси
     bare = brain.strip_aliases(text, aliases) if addressed and not reply_to_bot else text
     if (reply_to_bot or addressed) and not maint.is_on():
         emoji = reactions.closer(bare)

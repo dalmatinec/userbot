@@ -16,17 +16,17 @@ from bot.textutil import full_name, human_date, humanize, mention
 router = Router(name="games")
 
 HELP_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="🏆 Большие игры", callback_data="pl:menu", style="primary")],
     [InlineKeyboardButton(text="🎯 Викторина", callback_data="gm:quiz"),
      InlineKeyboardButton(text="💘 Пара дня", callback_data="gm:couple")],
-    [InlineKeyboardButton(text="📊 Итоги", callback_data="gm:results"),
-     InlineKeyboardButton(text="🏆 Топы", callback_data="gm:tops")],
-    [InlineKeyboardButton(text="👤 Мой ранг", callback_data="eco:w"),
-     InlineKeyboardButton(text="🎁 Бонус", callback_data="eco:b")],
-    [InlineKeyboardButton(text="👨‍👩‍👧 Семья", callback_data="eco:fam"),
-     InlineKeyboardButton(text="🎲 Дуэль костей", callback_data="eco:dice")],
-    [InlineKeyboardButton(text="🛒 Магазин", callback_data="eco:shop"),
-     InlineKeyboardButton(text="🌤 Погода", callback_data="gm:weather")],
-    [InlineKeyboardButton(text="💱 Курсы и крипта", callback_data="gm:rates")],
+    [InlineKeyboardButton(text="🏆 Топы", callback_data="gm:tops"),
+     InlineKeyboardButton(text="👤 Мой ранг", callback_data="eco:w")],
+    [InlineKeyboardButton(text="🎁 Бонус", callback_data="eco:b"),
+     InlineKeyboardButton(text="👨‍👩‍👧 Семья", callback_data="eco:fam")],
+    [InlineKeyboardButton(text="🎲 Дуэль костей", callback_data="eco:dice"),
+     InlineKeyboardButton(text="🛒 Магазин", callback_data="eco:shop")],
+    [InlineKeyboardButton(text="🌤 Погода", callback_data="gm:weather"),
+     InlineKeyboardButton(text="💱 Курсы", callback_data="gm:rates")],
 ] + ([[InlineKeyboardButton(text="📖 Всё о Бакси и команды", url=f"{config.SITE_URL}/baxi#commands")]]
      if config.SITE_URL else []))
 
@@ -159,10 +159,10 @@ def menu_kb() -> InlineKeyboardMarkup:
 
 
 SECTION_BUTTONS = {
-    "games": [("🎯 Викторина", "gm:quiz"), ("💘 Пара дня", "gm:couple")],
+    "games": [("🏆 Большие игры", "pl:menu"), ("🎯 Викторина", "gm:quiz"), ("💘 Пара дня", "gm:couple")],
     "life": [("👨‍👩‍👧 Моя семья", "eco:fam"), ("🛒 Магазин", "eco:shop")],
     "money": [("👤 Кошелёк", "eco:w"), ("🎁 Бонус", "eco:b")],
-    "tops": [("🏆 Топы", "gm:tops"), ("📊 Итоги", "gm:results")],
+    "tops": [("🏆 Топы", "gm:tops")],
     "fun": [("🔮 Предсказание", "gm:predict")],
     "info": [("🌤 Погода", "gm:weather"), ("💱 Курсы", "gm:rates")],
 }
@@ -177,7 +177,8 @@ async def on_menu_button(cb: CallbackQuery) -> None:
         text, markup = games.MENU, menu_kb()
     else:
         extra = SECTION_BUTTONS.get(key, [])
-        rows = [[InlineKeyboardButton(text=t, callback_data=d) for t, d in extra]] if extra else []
+        rows = [[InlineKeyboardButton(text=t, callback_data=d) for t, d in extra[i:i + 2]]
+                for i in range(0, len(extra), 2)]
         rows.append([InlineKeyboardButton(text="⬅️ Разделы", callback_data="bx:home")])
         text, markup = games.SECTIONS[key][1], InlineKeyboardMarkup(inline_keyboard=rows)
     try:
@@ -214,10 +215,8 @@ async def on_game_button(cb: CallbackQuery, bot: Bot) -> None:
         return await quiz.start(bot, chat, cb.message)
     if action == "results":
         from bot.services import daily, perms
-        wait = daily.MANUAL_RESULTS_EVERY - (time.time() - chat["results_manual"])
-        admin = await perms.is_admin_id(bot, chat_id, cb.from_user.id)
-        if wait > 0 and not admin and not await stars.is_vip(cb.from_user.id):
-            return await cb.answer(f"итоги уже были, следующие через {max(1, round(wait / 60))} мин", show_alert=True)
+        if not await perms.is_real_admin_id(bot, chat_id, cb.from_user.id):
+            return await cb.answer("Итоги подводят админы чата с правами", show_alert=True)
         await cb.answer()
         await db.update_chat(chat_id, results_manual=time.time())
         if not await daily.post_results(bot, chat, manual=True):

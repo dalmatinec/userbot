@@ -6,7 +6,7 @@ import logging
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
-from bot import ai, db
+from bot import ai, config, db
 from bot.textutil import full_name, is_laugh, is_mat
 
 log = logging.getLogger(__name__)
@@ -88,7 +88,13 @@ class GroupTracker(BaseMiddleware):
             if user and (not user.is_bot or friend) and not event.sender_chat and event.content_type in TRACKED:
                 name = full_name(user.first_name, user.last_name, user.username)
                 if not friend:   # бот-друг не участник: ни в топах, ни в паре дня, ни в играх и экономике
+                    prev = await db.get_user(event.chat.id, user.id) if chat["comeback"] else None
                     data["user_row"] = await db.touch_user(event.chat.id, user.id, name, user.username or "")
+                    if prev is not None and prev["msg_count"] >= 5:   # 👋 давно молчал и написал
+                        import asyncio
+                        from bot.services import comeback
+                        asyncio.create_task(comeback.on_message(data["bot"], chat, event, prev["last_seen"],
+                                                                prev["msg_count"]))
                 reply_name, reply_user_id = "", 0
                 rt = real_reply(event)
                 if rt and rt.from_user:
@@ -111,6 +117,11 @@ class GroupTracker(BaseMiddleware):
                     from bot.services import talk as _talk
                     _talk.mark_human(event.chat.id)
                     await db.add_daily(event.chat.id, user.id, name, is_mat(event.text or event.caption or ""))
+                    if not config.LITE:   # 🎁 итоги года: часы, медиа, кому отвечал
+                        from bot.services import itogi
+                        await itogi.track(event, user.id, reply_user_id, data["bot"].id)
+                        from bot import seasonal   # ⛄ снеговик и другие сезонные счётчики
+                        await seasonal.on_message(event.chat.id, user.id, name)
                     from bot.economy import hooks  # опыт и монеты за сообщение (не чаще 2 раз в минуту)
                     await hooks.on_group_message(data["bot"], chat, event, name)
                     # ответили «ахаха» на чужое сообщение: автору плюс в «самого смешного»

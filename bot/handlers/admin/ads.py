@@ -76,7 +76,34 @@ async def cb_list(cb: CallbackQuery, state: FSMContext) -> None:
     rows = [[(("▶️ " if a["enabled"] else "⏸ ") + short(a["title"], 34), f"ad:o:{a['id']}")] for a in items]
     text = ("🗓 <b>Автопосты</b>\n\nПосты с кнопками, которые бот сам шлёт в чаты по расписанию."
             if items else "📣 <b>Реклама</b>\n\nПостов пока нет.")
-    await show(cb, text, kb(rows + [[("➕ Новый пост", "ad:new", "success")], [("⬅️ Реклама", "sec:ads"), BACK_MENU]]))
+    paused = json.loads(await db.kv_get("ads_paused_all") or "[]")
+    if paused:
+        pause_btn = [("▶️ Вернуть все", "ad:resume", "success")]
+    elif any(a["enabled"] for a in items):
+        pause_btn = [("⏸ Все на паузу", "ad:pauseall")]
+    else:
+        pause_btn = []
+    await show(cb, text, kb(rows + [[("➕ Новый пост", "ad:new", "success")] + pause_btn,
+                                    [("⬅️ Реклама", "sec:ads"), BACK_MENU]]))
+
+
+@router.callback_query(F.data.in_({"ad:pauseall", "ad:resume"}))
+async def cb_pause_all(cb: CallbackQuery, state: FSMContext) -> None:
+    """Все включённые автопосты на паузу (запоминаем какие) или вернуть их обратно."""
+    if cb.data == "ad:pauseall":
+        ids = [a["id"] for a in await db.list_ads(enabled_only=True)]
+        for ad_id in ids:
+            await db.update_ad(ad_id, enabled=0)
+        await db.kv_set("ads_paused_all", json.dumps(ids))
+        await cb.answer(f"На паузе: {len(ids)}")
+    else:
+        ids = json.loads(await db.kv_get("ads_paused_all") or "[]")
+        for ad_id in ids:
+            if await db.get_ad(ad_id):
+                await db.update_ad(ad_id, enabled=1)
+        await db.kv_set("ads_paused_all", "[]")
+        await cb.answer(f"Включены обратно: {len(ids)}")
+    await cb_list(cb, state)
 
 
 @router.callback_query(F.data.startswith("ad:o:"))
@@ -187,13 +214,27 @@ async def cb_now(cb: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("ad:del:"))
 async def cb_delete(cb: CallbackQuery) -> None:
     ad_id = cb.data.split(":")[2]
-    await show(cb, "❌ Удалить этот пост насовсем?",
-               kb([[("Да, удалить", f"ad:del!:{ad_id}"), ("Отмена", f"ad:o:{ad_id}")]]))
+    await show(cb, "❌ Удалить этот пост насовсем?\n\nМожно заодно убрать его из чатов: Telegram даёт удалить только "
+                   "сообщения младше 48 часов.",
+               kb([[("🧹 Удалить и из чатов", f"ad:del!:{ad_id}:all")],
+                   [("Только из списка", f"ad:del!:{ad_id}:list"), ("Отмена", f"ad:o:{ad_id}")]]))
 
 
 @router.callback_query(F.data.startswith("ad:del!:"))
-async def cb_delete_ok(cb: CallbackQuery, state: FSMContext) -> None:
-    await db.delete_ad(int(cb.data.split(":")[2]))
+async def cb_delete_ok(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    parts = cb.data.split(":")
+    ad_id = int(parts[2])
+    removed = 0
+    if len(parts) > 3 and parts[3] == "all":
+        for s in await db.fetch_all("SELECT chat_id, message_id FROM ad_sends WHERE ad_id = ?", (ad_id,)):
+            if s["message_id"]:
+                try:
+                    await bot.delete_message(s["chat_id"], s["message_id"])
+                    removed += 1
+                except Exception:
+                    pass
+    await db.delete_ad(ad_id)
+    await cb.answer("Удалил" + (f", убрал из {removed} чатов" if removed else ""), show_alert=bool(removed))
     await cb_list(cb, state)
 
 

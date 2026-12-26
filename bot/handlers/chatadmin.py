@@ -216,7 +216,7 @@ def _activity(c, owner: bool = False) -> tuple[str, list]:
     steps = [(i, v) for i, v in enumerate(presets.CHANCE_STEPS) if v <= cap_chance + 1e-9]
     rows = [[_opt("выкл" if v == 0 else pct(v), f"mc:v:{cid}:chance:{i}", abs(min(c["chance"], cap_chance) - v) < 1e-6)
              for i, v in steps[k:k + 5]] for k in range(0, len(steps), 5)]
-    rows.append([(f"🤖 ИИ: {pct(min(c['ai_share'], cap_ai))}", f"mc:c:{cid}:ai_share"),
+    rows.append([(f"🤖 ИИ: {pct(min(c['ai_share'], cap_ai))}", f"mc:ai:{cid}"),
                  (f"⏱ Пауза: {c['cooldown']}с", f"mc:c:{cid}:cooldown")])
     rows.append([_opt("🌙 выкл" if a < 0 else f"{a:02d}-{b:02d}", f"mc:v:{cid}:quiet:{i}",
                       (a, b) == (c["quiet_from"], c["quiet_to"])) for i, (a, b) in enumerate(presets.QUIET_OPTIONS)])
@@ -266,48 +266,78 @@ async def section(target, chat_id: int, sec: str) -> None:
                              f"mc:lock:{cid}")])
         rows.append(back)
     elif sec == "fx":
-        text = (f"🎲 <b>Фишки в {esc(c['title'] or '')}</b>\n\nНажми, чтобы включить или выключить. "
-                "Кнопки с цифрами меняются по кругу."
-                + ("" if config.LITE else "\n👁 Фото: как часто Бакси сам комментирует фото. Если позвать его "
-                   "подписью или реплаем на фото, смотрит всегда.")
-                + ("" if config.LITE else f"\n\n🧠 Вопросов в викторине: <b>{c['quiz_count']}</b>"))
-        items = list(CLIENT_TOGGLES.items())
-        rows = [[(f"{'✅' if c[f] else '❌'} {FX_SHORT.get(f, label)}", f"mc:t:{cid}:{f}") for f, label in items[i:i + 2]]
-                for i in range(0, len(items), 2)]
-        extra = []   # компактно: настройки нажатием по кругу, по две в ряд
-        if not config.LITE:
+        text = (f"🎲 <b>Фишки в {esc(c['title'] or '')}</b>\n\nВыбери раздел. Цифры на кнопке: сколько фишек "
+                "раздела включено.")
+        btns = []
+        for key, title, fields in FX_GROUPS:
+            fields = [f for f in fields if f in CLIENT_TOGGLES]
+            if key == "voice":
+                btns.append((title, f"mc:s:{cid}:fx_voice"))
+            elif fields:
+                btns.append((f"{title} {sum(1 for f in fields if c[f])}/{len(fields)}", f"mc:s:{cid}:fx_{key}"))
+        rows = [btns[i:i + 2] for i in range(0, len(btns), 2)] + [back]
+    elif sec.startswith("fx_") and sec[3:] in FX_GROUP_KEYS:
+        key = sec[3:]
+        _, title, fields = FX_GROUPS[FX_GROUP_KEYS.index(key)]
+        fields = [f for f in fields if f in CLIENT_TOGGLES]
+        lines = [f"{'✅' if c[f] else '❌'} <b>{FX_SHORT.get(f, CLIENT_TOGGLES[f])}</b>: {_fx_info(f, c)}" for f in fields]
+        rows = [[(f"{'✅' if c[f] else '❌'} {FX_SHORT.get(f, CLIENT_TOGGLES[f])}", f"mc:t:{cid}:{f}")
+                 for f in fields[i:i + 2]] for i in range(0, len(fields), 2)]
+        extra = []   # настройки раздела: нажатием по кругу, по две в ряд
+        if key == "events" and not config.LITE:
+            sh = presets.SPOR_HOURS
+            nh = sh[(sh.index(c["spor_hour"]) + 1) % len(sh)] if c["spor_hour"] in sh else sh[0]
+            sl = presets.SPOR_LENS
+            nl = sl[(sl.index(c["spor_len"]) + 1) % len(sl)] if c["spor_len"] in sl else sl[0]
+            extra.append((f"⚔️ Спор: {c['spor_hour']}:00", f"mc:v:{cid}:sh:{nh}"))
+            extra.append((f"⏱ Итог: {c['spor_len']} мин", f"mc:v:{cid}:sl:{nl}"))
+        if key == "talk":
+            cdays = presets.COMEBACK_DAYS
+            nd = cdays[(cdays.index(c["comeback_days"]) + 1) % len(cdays)] if c["comeback_days"] in cdays else cdays[0]
+            extra.append((f"👋 Молчал: {c['comeback_days']} дн", f"mc:v:{cid}:cd:{nd}"))
+        if key == "games":
             qcs = list(presets.QUIZ_COUNTS)
             nxt = qcs[(qcs.index(c["quiz_count"]) + 1) % len(qcs)] if c["quiz_count"] in qcs else qcs[0]
+            lines.append(f"🧠 Вопросов в викторине: <b>{c['quiz_count']}</b>")
             extra.append((f"🧠 Викторина: {c['quiz_count']}", f"mc:v:{cid}:qc:{nxt}"))
+        if key == "talk" and not config.LITE:
             from bot.services import vision
             vc = c["vision_chance"]
             vnext = vision.CHANCES[(vision.CHANCES.index(vc) + 1) % len(vision.CHANCES)] if vc in vision.CHANCES \
                 else vision.CHANCES[0]
+            lines.append(f"👁 <b>Фото</b>: {f'сам комментирует 1 фото из {vc}' if vc else 'смотрит только по просьбе'}. "
+                         "Если позвать подписью или реплаем на фото, смотрит всегда")
             extra.append((f"👁 Фото: {f'1 из {vc}' if vc else 'по просьбе'}", f"mc:v:{cid}:vc:{vnext}"))
-        from bot.services import voice
-        if c["voice"] and voice.available():
-            lo, hi = voice.every_range(c)
-            when = f"каждый <b>{lo}-й</b> ответ" if lo == hi else f"в случайный момент между <b>{lo}-м и {hi}-м</b> ответом"
-            text += ("\n🎙 Голос: " + (f"сам отвечает голосом {when}, на голосовые и по просьбе всегда голосом"
-                                       if lo else "<b>выключен</b>, голосовые людей всё равно понимает"))
-            steps = [f"{a}-{b}" for a, b in presets.VOICE_RANGES] + ["0"]
-            cur = f"{lo}-{hi}" if lo else "0"
-            nxt = steps[(steps.index(cur) + 1) % len(steps)] if cur in steps else steps[0]
-            extra.append((f"🎙 Голос: {f'{lo}-{hi}' if lo else 'выкл'}", f"mc:v:{cid}:ve:{nxt}"))
-            extra.append(("✏️ Свой интервал", f"mc:e:{cid}:voice_every"))
-            extra.append((f"{'✅' if c['voice_hint'] else '❌'} Кнопка Текстом", f"mc:t:{cid}:voice_hint"))
-            extra.append((f"{'✅' if c['voice_auto'] else '❌'} Все ГС в текст", f"mc:t:{cid}:voice_auto"))
-            kind, in_text = await voice.manner()
-            if kind:   # кнопка есть, только когда у голоса Бакси задана подача
-                text += (f"\n🎭 Подача {await voice.manner_name(kind)}: <b>{'включена' if c['manner'] else 'выключена'}</b>, "
-                         + ("в голосовых и в тексте" if in_text else "только в голосовых"))
-                extra.append((f"{'✅' if c['manner'] else '❌'} Подача", f"mc:t:{cid}:manner"))
-        else:
-            extra.append(("🎙 Голос (платно)", f"mc:vp:{cid}"))
-        if not config.LITE:
             extra.append(("❓ Свои вопросы дня", f"mc:s:{cid}:qday"))
+        if key == "voice":
+            from bot.services import voice
+            if c["voice"] and voice.available():
+                lo, hi = voice.every_range(c)
+                when = (f"каждый <b>{lo}-й</b> ответ" if lo == hi
+                        else f"в случайный момент между <b>{lo}-м и {hi}-м</b> ответом")
+                lines.append("🎙 " + (f"Сам отвечает голосом {when}, на голосовые и по просьбе всегда голосом" if lo
+                                      else "Голосом сам <b>не отвечает</b>, голосовые людей всё равно понимает"))
+                lines.append(f"{'✅' if c['voice_hint'] else '❌'} <b>Кнопка Текстом</b>: под голосовым ответом")
+                lines.append(f"{'✅' if c['voice_auto'] else '❌'} <b>Все ГС в текст</b>: расшифровка всех голосовых")
+                steps = [f"{a}-{b}" for a, b in presets.VOICE_RANGES] + ["0"]
+                cur = f"{lo}-{hi}" if lo else "0"
+                nxt = steps[(steps.index(cur) + 1) % len(steps)] if cur in steps else steps[0]
+                extra.append((f"🎙 Голос: {f'{lo}-{hi}' if lo else 'выкл'}", f"mc:v:{cid}:ve:{nxt}"))
+                extra.append(("✏️ Свой интервал", f"mc:e:{cid}:voice_every"))
+                extra.append((f"{'✅' if c['voice_hint'] else '❌'} Кнопка Текстом", f"mc:t:{cid}:voice_hint"))
+                extra.append((f"{'✅' if c['voice_auto'] else '❌'} Все ГС в текст", f"mc:t:{cid}:voice_auto"))
+                kind, in_text = await voice.manner()
+                if kind:   # кнопка есть, только когда у голоса Бакси задана подача
+                    lines.append(f"{'✅' if c['manner'] else '❌'} <b>Подача {await voice.manner_name(kind)}</b>: "
+                                 + ("в голосовых и в тексте" if in_text else "только в голосовых"))
+                    extra.append((f"{'✅' if c['manner'] else '❌'} Подача", f"mc:t:{cid}:manner"))
+            else:
+                lines.append(f"{esc(c['bot_name'])} понимает голосовые и отвечает голосом. Это платная функция: "
+                             "напиши владельцу через ✍️ Поддержка, включим для вашего чата.")
+                extra.append(("🎙 Подключить", f"mc:vp:{cid}"))
+        text = f"<b>{title}</b>\n\n" + "\n\n".join(lines)
         rows += [extra[i:i + 2] for i in range(0, len(extra), 2)]
-        rows.append(back)
+        rows.append([("⬅️ Фишки", f"mc:s:{cid}:fx")])
     elif sec == "rules":
         text = (f"🛡 <b>Правила</b>\n\n"
                 f"🚫 Не шутить про: <i>{esc(c['banned']) or 'ограничений нет'}</i>\n"
@@ -353,7 +383,7 @@ async def section(target, chat_id: int, sec: str) -> None:
         rows = [[("✏️ Добавить свои вопросы", f"mc:qa:{cid}", "success")],
                 [("▶️ Задать сейчас", f"mc:qn:{cid}"), ("🗑 Очистить", f"mc:qx:{cid}")],
                 [(f"{'✅' if c['qday'] else '❌'} Вопрос дня", f"mc:t:{cid}:qday")],
-                [("⬅️ Фишки", f"mc:s:{cid}:fx")]]
+                [("⬅️ Общение", f"mc:s:{cid}:fx_talk")]]
     elif sec == "tools":
         text = ("🧰 <b>Перенос и экспорт</b>\n\n"
                 "📦 <b>Перенести в другой чат</b>: если этот чат пропал, забанили или вы переехали в новую группу. "
@@ -427,9 +457,36 @@ async def cb_lock(cb: CallbackQuery) -> None:
     await cb.answer("🔒 Закреплено: админы чата не поменяют" if not chat["act_locked"] else "🔓 Админы снова могут менять")
     await section(cb, cid, "act")
 # короткие подписи на кнопках фишек, чтобы влезали по две в ряд
-FX_SHORT = {"draw": "Рисование", "greet": "Приветы", "pairpoll": "Как пара", "bday": "ДР", "shop": "Деньги", "share_notes": "Память",
+FX_SHORT = {"spor": "Спор дня", "hero": "Герой недели", "comeback": "Вернувшиеся", "draw": "Рисование", "greet": "Приветы", "pairpoll": "Как пара", "bday": "ДР", "shop": "Деньги", "share_notes": "Память",
             "results": "Итоги", "quiz": "Викторины", "qday": "Вопрос дня"}
 TOGGLE_FIELDS = set(CLIENT_TOGGLES) | {"protect_admins", "voice_hint", "voice_auto", "manner"}
+# 🎲 Фишки по разделам: (ключ, заголовок, переключатели); у Нелли пустые разделы прячутся
+FX_GROUPS = [("talk", "💬 Общение", ["greet", "comeback", "reactions", "share_notes", "draw", "qday"]),
+             ("games", "🎮 Игры", ["games", "quiz", "bets", "rand"]),
+             ("events", "📅 События", ["results", "spor", "hero", "bday", "pairpoll", "news"]),
+             ("money", "💰 Деньги", ["shop", "rep"]),
+             ("voice", "🎙 Голос", [])]
+FX_GROUP_KEYS = [g[0] for g in FX_GROUPS]
+FX_OF = {f: k for k, _, fs in FX_GROUPS for f in fs} | {"voice_hint": "voice", "voice_auto": "voice", "manner": "voice"}
+FX_INFO = {"greet": "встречаю новичков в чате", "reactions": "ставлю реакции 👍 ❤ 😁 вместо лишних ответов",
+           "share_notes": "узнаю людей по заметкам из других чатов, где они есть",
+           "draw": "рисую по просьбе: Бакси, нарисуй кота", "qday": "каждый день вопрос для обсуждения",
+           "games": "меню /baksi, пара дня, предсказания", "quiz": "викторина по команде /quiz",
+           "bets": "слоты и кости на 💵", "rand": "рандом 30 для админов с правом бана",
+           "bday": "поздравляю именинников всем чатом", "pairpoll": "опрос: как вам эта пара",
+           "news": "5 главных новостей по слову новости", "shop": "монеты, работа, дома, семьи и животные",
+           "rep": "плюс или спасибо ответом: +1 к репутации",
+           "hero": "в воскресенье в 20:00 выбираю героя недели по переписке"}
+
+
+def _fx_info(field: str, c) -> str:
+    if field == "results":
+        return f"итоги дня в {c['results_hour']}:00, вручную /results (админы)"
+    if field == "spor":
+        return f"каждый день в {c['spor_hour']}:00 спор с голосованием, итог через {c['spor_len']} мин. Сразу: спор дня"
+    if field == "comeback":
+        return f"встречаю тех, кто вернулся в чат или молчал {c['comeback_days']} дней и больше"
+    return FX_INFO.get(field, "")
 
 
 @router.callback_query(F.data.startswith(("mc:c:", "mc:t:")))
@@ -450,7 +507,7 @@ async def cb_change(cb: CallbackQuery, bot: Bot) -> None:
         return await section(cb, cid, "act")
     if op == "t" and field in TOGGLE_FIELDS:
         await db.update_chat(cid, **{field: 0 if chat[field] else 1})
-    await section(cb, cid, "rules" if field == "protect_admins" else "fx")
+    await section(cb, cid, "rules" if field == "protect_admins" else f"fx_{FX_OF.get(field, 'talk')}")
 
 
 @router.callback_query(F.data.startswith("mc:v:"))
@@ -460,7 +517,8 @@ async def cb_value(cb: CallbackQuery, bot: Bot) -> None:
     cid = int(cid)
     if not await _guard(cb, bot, cid):
         return
-    sec = {"mat": "rules", "qc": "fx", "ve": "fx", "vc": "fx", "cw": "call", "cs": "call", "cm": "call"}.get(key, "act")
+    sec = {"mat": "rules", "qc": "fx_games", "ve": "fx_voice", "vc": "fx_talk", "cw": "call", "cs": "call",
+           "cm": "call", "sh": "fx_events", "sl": "fx_events", "cd": "fx_talk"}.get(key, "act")
     try:
         if key == "chance" and (await db.get_chat(cid))["act_locked"] and cb.from_user.id not in config.OWNER_IDS:
             return await cb.answer(LOCKED, show_alert=True)
@@ -495,6 +553,12 @@ async def cb_value(cb: CallbackQuery, bot: Bot) -> None:
             from bot.services import vision
             if int(val) in vision.CHANCES:
                 await db.update_chat(cid, vision_chance=int(val))
+        elif key == "sh" and int(val) in presets.SPOR_HOURS:
+            await db.update_chat(cid, spor_hour=int(val))
+        elif key == "sl" and int(val) in presets.SPOR_LENS:
+            await db.update_chat(cid, spor_len=int(val))
+        elif key == "cd" and int(val) in presets.COMEBACK_DAYS:
+            await db.update_chat(cid, comeback_days=int(val))
         elif key == "qc" and int(val) in presets.QUIZ_COUNTS:
             await db.update_chat(cid, quiz_count=int(val))
         elif key == "cw" and val in presets.CALL_WHO:
@@ -508,8 +572,36 @@ async def cb_value(cb: CallbackQuery, bot: Bot) -> None:
     await section(cb, cid, sec)
 
 
-EDIT_BACK = {"banned": "rules", "call_text": "call", "voice_every": "fx"}
+EDIT_BACK = {"banned": "rules", "call_text": "call", "voice_every": "fx_voice", "ai_share": "act"}
 CAN_BE_EMPTY = {"aliases", "banned", "call_text"}
+
+
+@router.callback_query(F.data.startswith("mc:ai:"))
+async def cb_ai_share(cb: CallbackQuery, bot: Bot) -> None:
+    """🤖 Доля ИИ: 5, 20, 30, 50, 75, 100% по две в ряд и свой вариант. Админам чата до потолка владельца."""
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    if not await _guard(cb, bot, cid):
+        return
+    chat = await db.get_chat(cid)
+    owner = cb.from_user.id in config.OWNER_IDS
+    if chat["act_locked"] and not owner:
+        return await cb.answer(LOCKED, show_alert=True)
+    from bot.services import plans
+    cap = 1.0 if owner else plans.ai_share_cap()
+    if len(parts) > 3:
+        value = min(int(parts[3]) / 100, cap)
+        await db.update_chat(cid, ai_share=value)
+        await cb.answer(f"🤖 ИИ: {pct(value)}")
+        return await section(cb, cid, "act")
+    await cb.answer()
+    steps = [v for v in presets.AI_SHARE_PICK if v <= cap + 1e-9]
+    btns = [_opt(pct(v), f"mc:ai:{cid}:{round(v * 100)}", abs(chat["ai_share"] - v) < 1e-6) for v in steps]
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([("✏️ Свой", f"mc:e:{cid}:ai_share"), ("⬅️ Назад", f"mc:s:{cid}:act")])
+    await _show(cb, f"🤖 <b>Доля ИИ</b>\n\nСейчас: <b>{pct(chat['ai_share'])}</b>\n\nСколько самостоятельных реплик Бакси "
+                    "пишет нейросеть. Остальное фразы из базы и стикеры. Больше ИИ: живее и без повторов, но дороже."
+                    + ("" if owner else f"\n\nМаксимум для этого чата: {pct(cap)}"), _kb(rows))
 
 
 @router.callback_query(F.data.startswith("mc:vp:"))
@@ -550,7 +642,18 @@ async def on_value(message: Message, bot: Bot, state: FSMContext) -> None:
         await db.update_chat(cid, voice_every=pair[0], voice_every_max=pair[1])
         await state.clear()
         await message.answer(f"✅ {title}: сохранил.")
-        return await section(message, cid, "fx")
+        return await section(message, cid, "fx_voice")
+    if field == "ai_share":
+        num = value.rstrip("%").strip()
+        if not num.isdigit() or not 0 <= int(num) <= 100:
+            return await message.answer("Пришли число от 0 до 100, например 15.")
+        from bot.services import plans
+        cap = 1.0 if message.from_user.id in config.OWNER_IDS else plans.ai_share_cap()
+        share = min(int(num) / 100, cap)
+        await db.update_chat(cid, ai_share=share)
+        await state.clear()
+        await message.answer(f"✅ Доля ИИ: {pct(share)}" + (" (это максимум для чата)" if share < int(num) / 100 else ""))
+        return await section(message, cid, "act")
     if field in CAN_BE_EMPTY and message.text.strip() == "-":
         value = ""
     if isinstance(value, str) and len(value) > limit:

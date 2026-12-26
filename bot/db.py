@@ -292,6 +292,55 @@ CREATE TABLE IF NOT EXISTS support_msgs (
 );
 CREATE INDEX IF NOT EXISTS support_msgs_user ON support_msgs (user_id, id);
 
+CREATE TABLE IF NOT EXISTS itogi_counts (       -- 🎁 итоги года: счётчики, которых нет в daily_stats (часы, медиа, игры)
+    chat_id     INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    key         TEXT    NOT NULL,             -- h0..h23, sticker, voice, photo, video, baksi, win
+    n           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS itogi_cards (        -- 🎁 титул и ИИ-портрет: создаются один раз на человека в чате
+    chat_id     INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    title       TEXT    NOT NULL DEFAULT '',
+    phrase      TEXT    NOT NULL DEFAULT '',
+    scene       TEXT    NOT NULL DEFAULT '',  -- описание сцены для портрета
+    portrait    TEXT    NOT NULL DEFAULT '',  -- имя файла в data/itogi, '-' если не вышло
+    created     REAL    NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS petition_signs (     -- ✍️ подписи петиции: один человек один раз на петицию
+    petition_id INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    chat_id     INTEGER NOT NULL,               -- в каком чате нажал
+    ts          REAL    NOT NULL,
+    PRIMARY KEY (petition_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS petition_signs_chat ON petition_signs (petition_id, chat_id);
+
+CREATE TABLE IF NOT EXISTS petition_copies (    -- живая копия петиции в чате (одна на чат)
+    petition_id INTEGER NOT NULL,
+    chat_id     INTEGER NOT NULL,
+    message_id  INTEGER NOT NULL,
+    sent        REAL    NOT NULL,
+    shown       INTEGER NOT NULL DEFAULT 0,     -- какое число сейчас на кнопке этой копии
+    PRIMARY KEY (petition_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS petition_copies_msg ON petition_copies (chat_id, message_id);
+
+CREATE TABLE IF NOT EXISTS petition_replies (   -- ответы людей на пост петиции
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    petition_id INTEGER NOT NULL,
+    chat_id     INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    text        TEXT    NOT NULL DEFAULT '',
+    plus        INTEGER NOT NULL DEFAULT 0,     -- 1: ответ «+», «за», «хочу»
+    ts          REAL    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS petition_replies_pet ON petition_replies (petition_id);
+
 CREATE TABLE IF NOT EXISTS emoji_pack (
     emoji_id    TEXT    PRIMARY KEY,            -- id премиум-эмодзи
     alt         TEXT    NOT NULL                -- обычный эмодзи, вместо которого он показывается
@@ -385,6 +434,14 @@ NEW_COLUMNS = {
         "call_max": "INTEGER NOT NULL DEFAULT 50",
         "trial": "INTEGER NOT NULL DEFAULT 0",            # сейчас идёт пробный период
         "qday": "INTEGER NOT NULL DEFAULT 1",             # вопрос дня включён
+        "spor": "INTEGER NOT NULL DEFAULT 1",             # ⚔️ спор дня
+        "spor_hour": "INTEGER NOT NULL DEFAULT 21",       # во сколько спор дня
+        "spor_len": "INTEGER NOT NULL DEFAULT 60",        # через сколько минут итог спора
+        "last_spor": "TEXT NOT NULL DEFAULT ''",
+        "hero": "INTEGER NOT NULL DEFAULT 1",             # 🏆 человек недели (воскресенье 20:00)
+        "last_hero": "TEXT NOT NULL DEFAULT ''",
+        "comeback": "INTEGER NOT NULL DEFAULT 1",         # 👋 встреча вернувшихся
+        "comeback_days": "INTEGER NOT NULL DEFAULT 7",    # сколько дней молчал, чтобы считаться вернувшимся
         "last_qday": "TEXT NOT NULL DEFAULT ''",          # когда последний раз задавали
         "qday_queue": "TEXT NOT NULL DEFAULT ''",         # свои вопросы дня от админа, по строке
         "revive": "INTEGER NOT NULL DEFAULT 0",           # через сколько минут тишины оживлять чат (0 выкл)
@@ -420,7 +477,8 @@ CHAT_FIELDS = {"bot_name", "aliases", "persona", "topic", "chance", "ai_share",
                "results_manual", "approved", "pending_since", "added_by", "rent_until", "rent_warned", "members",
                "shop", "added_name", "added_username", "quiz", "quiz_count", "quiet_from", "quiet_to",
                "quiet_until", "humor", "mat", "banned", "protect_admins", "call_text", "call_who", "call_style",
-               "call_max", "trial", "rand", "news", "words", "vision_chance", "draw", "qday", "last_qday", "qday_queue", "revive", "revive_mode", "b2b_jump", "last_revive", "free", "trial_used", "last_nudge"}
+               "call_max", "trial", "rand", "news", "words", "vision_chance", "draw", "qday", "last_qday", "qday_queue", "revive", "revive_mode", "b2b_jump", "last_revive", "free", "trial_used", "last_nudge",
+               "spor", "spor_hour", "spor_len", "last_spor", "hero", "last_hero", "comeback", "comeback_days"}
 AD_FIELDS = {"title", "media_kind", "file_id", "text_html", "buttons", "interval",
              "enabled", "delete_prev"}
 
@@ -929,6 +987,74 @@ async def create_ad(title: str, media_kind: str, file_id: str, text_html: str,
     return cur.lastrowid
 
 
+# ---------- ✍️ петиция ----------
+
+async def petition_sign(petition_id: int, user_id: int, chat_id: int) -> bool:
+    """True, если подпись новая. Один человек один раз на всю петицию."""
+    cur = await conn().execute("INSERT OR IGNORE INTO petition_signs (petition_id, user_id, chat_id, ts) "
+                               "VALUES (?, ?, ?, ?)", (petition_id, user_id, chat_id, time.time()))
+    await conn().commit()
+    return cur.rowcount > 0
+
+
+async def petition_count(petition_id: int) -> int:
+    async with conn().execute("SELECT COUNT(*) FROM petition_signs WHERE petition_id = ?", (petition_id,)) as cur:
+        return (await cur.fetchone())[0]
+
+
+async def petition_top_chats(petition_id: int, limit: int = 3) -> list[tuple[int, int]]:
+    async with conn().execute("SELECT chat_id, COUNT(*) AS n FROM petition_signs WHERE petition_id = ? "
+                              "GROUP BY chat_id ORDER BY n DESC LIMIT ?", (petition_id, limit)) as cur:
+        return [(r[0], r[1]) for r in await cur.fetchall()]
+
+
+async def petition_copy(petition_id: int, chat_id: int) -> aiosqlite.Row | None:
+    async with conn().execute("SELECT * FROM petition_copies WHERE petition_id = ? AND chat_id = ?",
+                              (petition_id, chat_id)) as cur:
+        return await cur.fetchone()
+
+
+async def petition_copies(petition_id: int) -> list[aiosqlite.Row]:
+    async with conn().execute("SELECT * FROM petition_copies WHERE petition_id = ?", (petition_id,)) as cur:
+        return list(await cur.fetchall())
+
+
+async def petition_set_copy(petition_id: int, chat_id: int, message_id: int, shown: int) -> None:
+    await conn().execute("INSERT INTO petition_copies (petition_id, chat_id, message_id, sent, shown) "
+                         "VALUES (?, ?, ?, ?, ?) ON CONFLICT (petition_id, chat_id) DO UPDATE SET "
+                         "message_id = excluded.message_id, sent = excluded.sent, shown = excluded.shown",
+                         (petition_id, chat_id, message_id, time.time(), shown))
+    await conn().commit()
+
+
+async def petition_set_shown(petition_id: int, chat_id: int, shown: int) -> None:
+    await conn().execute("UPDATE petition_copies SET shown = ? WHERE petition_id = ? AND chat_id = ?",
+                         (shown, petition_id, chat_id))
+    await conn().commit()
+
+
+async def petition_is_copy(chat_id: int, message_id: int) -> int:
+    """id петиции, если это сообщение её копия, иначе 0."""
+    async with conn().execute("SELECT petition_id FROM petition_copies WHERE chat_id = ? AND message_id = ?",
+                              (chat_id, message_id)) as cur:
+        row = await cur.fetchone()
+    return row[0] if row else 0
+
+
+async def petition_add_reply(petition_id: int, chat_id: int, user_id: int, text: str, plus: bool) -> None:
+    await conn().execute("INSERT INTO petition_replies (petition_id, chat_id, user_id, text, plus, ts) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", (petition_id, chat_id, user_id, text[:1000], int(plus), time.time()))
+    await conn().commit()
+
+
+async def petition_reply_stats(petition_id: int) -> tuple[int, int]:
+    """(ответов, из них плюсов)."""
+    async with conn().execute("SELECT COUNT(*), COALESCE(SUM(plus), 0) FROM petition_replies WHERE petition_id = ?",
+                              (petition_id,)) as cur:
+        row = await cur.fetchone()
+    return row[0], row[1]
+
+
 async def get_ad(ad_id: int) -> aiosqlite.Row | None:
     async with conn().execute("SELECT * FROM ads WHERE id = ?", (ad_id,)) as cur:
         return await cur.fetchone()
@@ -1047,6 +1173,41 @@ async def add_daily(chat_id: int, user_id: int, name: str, mat: bool) -> None:
         "ON CONFLICT(chat_id, day, user_id) DO UPDATE SET name = excluded.name, msgs = msgs + 1, "
         "mat = mat + excluded.mat", (chat_id, today(), user_id, name, int(mat)))
     await conn().commit()
+
+
+async def itogi_inc(chat_id: int, user_id: int, *keys: str) -> None:
+    """🎁 Итоги года: +1 к счётчикам человека в чате."""
+    await conn().executemany(
+        "INSERT INTO itogi_counts (chat_id, user_id, key, n) VALUES (?, ?, ?, 1) "
+        "ON CONFLICT(chat_id, user_id, key) DO UPDATE SET n = n + 1", [(chat_id, user_id, k) for k in keys])
+    await conn().commit()
+
+
+async def itogi_counts(chat_id: int, user_id: int) -> dict:
+    async with conn().execute("SELECT key, n FROM itogi_counts WHERE chat_id = ? AND user_id = ?",
+                              (chat_id, user_id)) as cur:
+        return {r[0]: r[1] for r in await cur.fetchall()}
+
+
+async def itogi_card(chat_id: int, user_id: int) -> aiosqlite.Row | None:
+    async with conn().execute("SELECT * FROM itogi_cards WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)) as cur:
+        return await cur.fetchone()
+
+
+async def itogi_save_card(chat_id: int, user_id: int, **fields) -> None:
+    await conn().execute("INSERT OR IGNORE INTO itogi_cards (chat_id, user_id, created) VALUES (?, ?, ?)",
+                         (chat_id, user_id, time.time()))
+    if fields:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        await conn().execute(f"UPDATE itogi_cards SET {sets} WHERE chat_id = ? AND user_id = ?",
+                             (*fields.values(), chat_id, user_id))
+    await conn().commit()
+
+
+async def fetch_all(sql: str, args: tuple = ()) -> list:
+    """Для отчётов (итоги года): произвольный SELECT."""
+    async with conn().execute(sql, args) as cur:
+        return list(await cur.fetchall())
 
 
 async def add_laugh(chat_id: int, user_id: int, name: str) -> None:
@@ -1805,7 +1966,7 @@ SETTING_FIELDS = ["bot_name", "aliases", "persona", "topic", "chance", "ai_share
                   "revive", "revive_mode", "b2b_jump", "qday_queue",
                   "pairpoll", "results", "results_hour", "rep", "bday", "shop", "quiz", "quiz_count", "quiet_from",
                   "quiet_to", "humor", "mat", "banned", "protect_admins", "call_text", "call_who", "call_style",
-                  "call_max"]
+                  "call_max", "spor", "spor_hour", "spor_len", "hero", "comeback", "comeback_days"]
 MOVE_TABLES = ["rep_points", "quiz_scores", "call_list"]   # переносятся целиком, с заменой chat_id
 
 
